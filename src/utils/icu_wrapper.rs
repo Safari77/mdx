@@ -15,64 +15,6 @@
 
 use crate::Result;
 
-#[cfg(feature = "rust-icu")]
-mod rust_icu_impl {
-    use super::*;
-    use rust_icu_common::Error as RustIcuError;
-    use rust_icu_ucol::UCollator as RustIcuCollator;
-    use rust_icu_ustring::UChar as RustIcuUChar;
-
-    /// Unicode collator using rust_icu backend.
-    #[derive(Debug)]
-    pub struct UCollator {
-        inner: RustIcuCollator,
-    }
-
-    /// Unicode character wrapper.
-    #[derive(Debug)]
-    pub struct UChar {
-        inner: RustIcuUChar,
-    }
-
-    impl UCollator {
-        /// Creates a collator for the specified locale.
-        pub fn try_from(locale: &str) -> Result<Self> {
-            let collator = RustIcuCollator::try_from(locale).map_err(|e| ZdbError::IcuError {
-                source: e,
-                backtrace: snafu::Backtrace::capture(),
-            })?;
-            Ok(Self { inner: collator })
-        }
-
-        /// Generates a sort key for the given character.
-        pub fn get_sort_key(&self, uchar: &UChar) -> Vec<u8> {
-            self.inner.get_sort_key(&uchar.inner)
-        }
-
-        /// Compares two UTF-8 strings according to the collation rules.
-        pub fn strcoll_utf8(&self, left: &str, right: &str) -> Result<std::cmp::Ordering> {
-            self.inner.strcoll_utf8(left, right).map_err(|e| ZdbError::IcuError {
-                source: e,
-                backtrace: snafu::Backtrace::capture(),
-            })
-        }
-    }
-
-    impl UChar {
-        /// Creates a unicode character from a string.
-        pub fn try_from(s: &str) -> Result<Self> {
-            let uchar = RustIcuUChar::try_from(s).map_err(|e| ZdbError::IcuError {
-                source: e,
-                backtrace: snafu::Backtrace::capture(),
-            })?;
-            Ok(Self { inner: uchar })
-        }
-    }
-
-    // Re-export the error type for compatibility
-    pub type IcuError = RustIcuError;
-}
-
 #[cfg(feature = "icu")]
 mod icu_impl {
     use super::*;
@@ -748,15 +690,8 @@ mod icu_impl {
 }
 
 // Re-export the appropriate implementation based on features
-#[cfg(feature = "rust-icu")]
-pub use rust_icu_impl::{IcuError, UChar, UCollator};
-
 #[cfg(feature = "icu")]
 pub use icu_impl::{IcuError, UChar, UCollator};
 
-// Compile-time check to ensure exactly one ICU implementation is selected
-#[cfg(all(feature = "rust-icu", feature = "icu"))]
-compile_error!("Cannot enable both 'rust-icu' and 'icu' features at the same time");
-
-#[cfg(not(any(feature = "rust-icu", feature = "icu")))]
-compile_error!("Must enable either 'rust-icu' or 'icu' feature");
+#[cfg(not(feature = "icu"))]
+compile_error!("Must enable 'icu' feature");
