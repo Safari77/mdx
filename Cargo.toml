@@ -69,6 +69,7 @@ icu = { version = "2.4", optional = true }
 icu_collator = { version = "2.4", optional = true }
 icu_locale = { version = "2.4", optional = true }
 icu_provider = { version = "2.4", optional = true }
+tempfile = "3"
 
 [lints.clippy]
 # Enable the pedantic group for suspect code

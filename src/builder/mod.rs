@@ -6,6 +6,7 @@
 pub mod data_dir_loader;
 pub mod data_loader;
 pub mod fts_index_builder;
+pub mod gwa_xml_loader;
 pub mod mdict_source_loader;
 pub mod zdb_builder;
 pub mod zdb_loader;

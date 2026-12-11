@@ -128,6 +128,8 @@ pub enum SourceType {
     Zdb = 113,
     /// Directory structure (114)
     Directory = 114,
+    /// Global WordNet Association WN-LMF XML format (115)
+    GwaXml = 115,
 }
 
 /// Configuration for building ZDB dictionaries.
@@ -296,6 +298,21 @@ fn write_key_block_index<W: Write>(writer: &mut W, key_block_index: &KeyBlockInd
     writer.write_u32::<BigEndian>(key_block_index.block_length as u32)?;
     writer.write_u32::<BigEndian>(key_block_index.raw_data_length as u32)?; // Need to be calculated before writing
     Ok(())
+}
+
+/// Create an exclusive 0600 temporary file in the output file's directory.
+fn create_temp_output_file(dest: &std::path::Path) -> Result<tempfile::NamedTempFile> {
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let prefix = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| format!(".{}.", n))
+        .unwrap_or_else(|| ".output.zdb.".to_string());
+
+    Ok(tempfile::Builder::new().prefix(&prefix).suffix(".tmp").tempfile_in(parent)?)
 }
 
 impl ZDBBuilder {
@@ -582,9 +599,9 @@ impl ZDBBuilder {
     }
 
     /// Build ZDB with a specific data loader
-    fn build_with_data_loader<T: crate::builder::data_loader::DataLoader>(
+    fn build_with_data_loader<T: crate::builder::data_loader::DataLoader, W: Write + Seek>(
         mut zdb_builder: ZDBBuilder,
-        mut zdb_writer: std::io::BufWriter<std::fs::File>,
+        zdb_writer: &mut W,
         mut data_loader: T,
         entry_records: Vec<ZdbRecord>,
         prog_rpt: Option<ProgressReportFn>,
@@ -606,22 +623,22 @@ impl ZDBBuilder {
         info!("Building content unit...");
         // Use closure to pass DataLoader::load_data to build_content_unit
         zdb_builder.build_content_unit(
-            &mut zdb_writer,
+            zdb_writer,
             |entry| data_loader.load_data(entry),
             prog_rpt,
         )?;
         info!("done");
 
         info!("Building content block index unit...");
-        zdb_builder.build_content_block_index_unit(&mut zdb_writer, prog_rpt)?;
+        zdb_builder.build_content_block_index_unit(zdb_writer, prog_rpt)?;
         info!("done");
 
         info!("Building key block unit...");
-        zdb_builder.build_key_block_unit(&mut zdb_writer, prog_rpt)?;
+        zdb_builder.build_key_block_unit(zdb_writer, prog_rpt)?;
         info!("done");
 
         info!("Building key block index unit...");
-        zdb_builder.build_key_block_index_unit(&mut zdb_writer, prog_rpt)?;
+        zdb_builder.build_key_block_index_unit(zdb_writer, prog_rpt)?;
         info!("done");
 
         info!("Build completed");
@@ -695,11 +712,14 @@ impl ZDBBuilder {
         config: &BuilderConfig,
         prog_rpt: Option<ProgressReportFn>,
     ) -> Result<()> {
-        use std::fs::File;
         use std::io::BufWriter;
+        use std::path::Path;
+
+        let dest_path = Path::new(&config.output_file);
+        let tmp_file = create_temp_output_file(dest_path)?;
 
         let mut zdb_builder = ZDBBuilder::new(config);
-        let mut zdb_writer = BufWriter::new(File::create(&zdb_builder.config.output_file)?);
+        let mut zdb_writer = BufWriter::new(tmp_file);
         zdb_builder.build_db_header(&mut zdb_writer)?;
 
         info!("Loading source: {}...", config.input_path);
@@ -712,11 +732,11 @@ impl ZDBBuilder {
                     MDictSourceLoader::new(&config.input_path, prog_rpt)?;
                 Self::build_with_data_loader(
                     zdb_builder,
-                    zdb_writer,
+                    &mut zdb_writer,
                     data_loader,
                     entry_records,
                     prog_rpt,
-                )
+                )?;
             }
             SourceType::Zdb => {
                 use crate::builder::zdb_loader::ZdbLoader;
@@ -735,11 +755,11 @@ impl ZDBBuilder {
 
                 Self::build_with_data_loader(
                     zdb_builder,
-                    zdb_writer,
+                    &mut zdb_writer,
                     data_loader,
                     entry_records,
                     prog_rpt,
-                )
+                )?;
             }
             SourceType::Directory => {
                 use crate::builder::data_dir_loader::DataDirLoader;
@@ -747,16 +767,35 @@ impl ZDBBuilder {
                     DataDirLoader::new(&config.input_path, prog_rpt)?;
                 Self::build_with_data_loader(
                     zdb_builder,
-                    zdb_writer,
+                    &mut zdb_writer,
                     data_loader,
                     entry_records,
                     prog_rpt,
-                )
+                )?;
             }
-            _ => Err(ZdbError::invalid_data_format(format!(
-                "Unsupported source format: {:?}",
-                config.data_source_format
-            ))),
+            SourceType::GwaXml => {
+                use crate::builder::gwa_xml_loader::GwaXmlLoader;
+                let (data_loader, entry_records) = GwaXmlLoader::new(&config.input_path, prog_rpt)?;
+                Self::build_with_data_loader(
+                    zdb_builder,
+                    &mut zdb_writer,
+                    data_loader,
+                    entry_records,
+                    prog_rpt,
+                )?;
+            }
+            _ => {
+                return Err(ZdbError::invalid_data_format(format!(
+                    "Unsupported source format: {:?}",
+                    config.data_source_format
+                )));
+            }
         }
+
+        let tmp_file = zdb_writer.into_inner().map_err(|e| e.into_error())?;
+        tmp_file.as_file().sync_all()?;
+        tmp_file.persist(dest_path).map_err(|e| e.error)?;
+
+        Ok(())
     }
 }
